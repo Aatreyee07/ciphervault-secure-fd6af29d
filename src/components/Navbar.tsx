@@ -16,6 +16,7 @@ const Navbar = () => {
     { to: "/", label: "Home" },
     { to: "/about", label: "About" },
     ...(isAuthenticated ? [{ to: "/dashboard", label: "Dashboard" }] : []),
+    ...(isAuthenticated ? [{ to: "/access", label: "Access File" }] : []),
   ];
 
   const isActive = (path: string) => location.pathname === path;
