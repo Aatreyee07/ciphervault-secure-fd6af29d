@@ -3,30 +3,13 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   Shield, Upload, FileText, Image, File, Trash2, Edit3,
   Link as LinkIcon, Eye, Lock, Unlock, Clock, AlertTriangle,
-  Search, Filter, Plus, X, Copy, Download, CheckCircle2
+  Search, Filter, Plus, X, Copy, Download, CheckCircle2, Key
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
+import { useFiles, hashPassword, type Permission, type SecureFile } from "@/contexts/FileContext";
 import { toast } from "sonner";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
-
-type Permission = "full" | "read" | "preview";
-
-interface SecureFile {
-  id: string;
-  name: string;
-  type: string;
-  size: string;
-  sizeBytes: number;
-  permission: Permission;
-  isSensitive: boolean;
-  isOneTimeDownload: boolean;
-  uploadedAt: string;
-  accessLink: string | null;
-  restorationKey: string | null;
-  encrypted: boolean;
-  downloaded: boolean;
-}
 
 const permissionConfig: Record<Permission, { label: string; color: string; icon: typeof Unlock }> = {
   full: { label: "Full Access", color: "text-primary", icon: Unlock },
@@ -67,7 +50,7 @@ const itemVariants = {
 
 const Dashboard = () => {
   const { user } = useAuth();
-  const [files, setFiles] = useState<SecureFile[]>([]);
+  const { files, addFile, removeFile, updateFile } = useFiles();
   const [showUpload, setShowUpload] = useState(false);
   const [search, setSearch] = useState("");
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
@@ -78,15 +61,18 @@ const Dashboard = () => {
   const [uploadFile, setUploadFile] = useState<globalThis.File | null>(null);
   const [isSensitive, setIsSensitive] = useState(false);
   const [isOneTime, setIsOneTime] = useState(false);
+  const [filePassword, setFilePassword] = useState("");
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadPhase, setUploadPhase] = useState("");
   const [dragOver, setDragOver] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const filteredFiles = files.filter((f) => f.name.toLowerCase().includes(search.toLowerCase()));
+  const myFiles = files.filter(f => f.ownerId === user?.id);
+  const filteredFiles = myFiles.filter((f) => f.name.toLowerCase().includes(search.toLowerCase()));
 
   const simulateEncryptUpload = useCallback(async (file: globalThis.File) => {
+    if (!filePassword) return toast.error("Password is required for file security");
     setUploading(true);
     setUploadProgress(0);
 
@@ -108,6 +94,8 @@ const Dashboard = () => {
       }
     }
 
+    const pwHash = await hashPassword(filePassword);
+
     const newFile: SecureFile = {
       id: crypto.randomUUID(),
       name: file.name,
@@ -122,21 +110,27 @@ const Dashboard = () => {
       restorationKey: null,
       encrypted: true,
       downloaded: false,
+      passwordHash: pwHash,
+      blob: file,
+      comments: [],
+      ownerId: user?.id || "",
     };
 
-    setFiles((prev) => [newFile, ...prev]);
+    addFile(newFile);
     setUploading(false);
     setUploadProgress(0);
     setUploadPhase("");
     setUploadFile(null);
     setIsSensitive(false);
     setIsOneTime(false);
+    setFilePassword("");
     setShowUpload(false);
     toast.success("File encrypted & uploaded securely", { icon: <Lock className="h-4 w-4" /> });
-  }, [isSensitive, isOneTime]);
+  }, [isSensitive, isOneTime, filePassword, user, addFile]);
 
   const handleUpload = () => {
     if (!uploadFile) return toast.error("Select a file first");
+    if (!filePassword) return toast.error("Set a password to protect this file");
     simulateEncryptUpload(uploadFile);
   };
 
@@ -148,7 +142,7 @@ const Dashboard = () => {
   };
 
   const handleDelete = (id: string) => {
-    setFiles((prev) => prev.filter((f) => f.id !== id));
+    removeFile(id);
     setDeleteConfirm(null);
     toast.success("File permanently removed");
   };
@@ -156,15 +150,13 @@ const Dashboard = () => {
   const handleGenerateLink = (id: string) => {
     const accessCode = "ss_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
     const restoreKey = "rk_" + crypto.randomUUID().replace(/-/g, "").slice(0, 24);
-    setFiles((prev) =>
-      prev.map((f) => (f.id === id ? { ...f, accessLink: accessCode, restorationKey: restoreKey } : f))
-    );
+    updateFile(id, { accessLink: accessCode, restorationKey: restoreKey });
     setShowLinkModal(id);
     toast.success("Access link generated");
   };
 
   const handlePermissionChange = (id: string, perm: Permission) => {
-    setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, permission: perm } : f)));
+    updateFile(id, { permission: perm });
     setEditingPermission(null);
     toast.success("Permission updated");
   };
@@ -176,9 +168,39 @@ const Dashboard = () => {
 
   const linkFile = files.find((f) => f.id === showLinkModal);
 
+  // Non-owner: redirect to access page
+  if (user?.role !== "owner") {
+    return (
+      <div className="min-h-[calc(100vh-64px)] py-8">
+        <div className="container mx-auto px-4 text-center py-16">
+          <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
+            <Shield className="mx-auto mb-4 h-16 w-16 text-primary" />
+            <h2 className="font-display text-xl font-bold text-foreground mb-2">
+              {user?.role === "member" ? "Member Access" : "Viewer Access"}
+            </h2>
+            <p className="text-muted-foreground mb-6">
+              Use the <strong className="text-primary">Access File</strong> page to paste access links shared by file owners.
+            </p>
+            <motion.a
+              href="/access"
+              whileHover={{ scale: 1.04 }}
+              whileTap={{ scale: 0.97 }}
+              className="cyber-glow inline-flex items-center gap-2 rounded-lg bg-primary px-6 py-3 font-display text-sm font-semibold text-primary-foreground"
+            >
+              <LinkIcon className="h-4 w-4" /> Go to Access File
+            </motion.a>
+          </motion.div>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-[calc(100vh-64px)] py-8">
-      <div className="container mx-auto px-4">
+    <div className="min-h-[calc(100vh-64px)] py-8 relative">
+      {/* Scan-line overlay */}
+      <div className="scan-line-overlay pointer-events-none fixed inset-0 z-10" />
+
+      <div className="container mx-auto px-4 relative z-20">
         {/* Header */}
         <motion.div
           initial={{ opacity: 0, y: -20 }}
@@ -187,44 +209,30 @@ const Dashboard = () => {
           className="mb-8 flex flex-col gap-4 md:flex-row md:items-center md:justify-between"
         >
           <div>
-            <h1 className="font-display text-2xl font-bold text-foreground">
-              Dashboard
-            </h1>
+            <h1 className="font-display text-2xl font-bold text-foreground">Dashboard</h1>
             <p className="text-sm text-muted-foreground">
               Welcome, {user?.username}. Role: <span className="text-primary">{user?.role}</span>
             </p>
           </div>
-          {user?.role === "owner" && (
-            <motion.button
-              whileHover={{ scale: 1.04 }}
-              whileTap={{ scale: 0.97 }}
-              onClick={() => setShowUpload(true)}
-              className="cyber-glow inline-flex items-center gap-2 rounded-lg bg-primary px-5 py-3 font-display text-sm font-semibold text-primary-foreground"
-            >
-              <Upload className="h-4 w-4" /> Upload File
-            </motion.button>
-          )}
+          <motion.button
+            whileHover={{ scale: 1.04 }}
+            whileTap={{ scale: 0.97 }}
+            onClick={() => setShowUpload(true)}
+            className="cyber-glow inline-flex items-center gap-2 rounded-lg bg-primary px-5 py-3 font-display text-sm font-semibold text-primary-foreground"
+          >
+            <Upload className="h-4 w-4" /> Upload File
+          </motion.button>
         </motion.div>
 
         {/* Stats */}
-        <motion.div
-          variants={containerVariants}
-          initial="hidden"
-          animate="visible"
-          className="mb-8 grid grid-cols-2 gap-4 md:grid-cols-4"
-        >
+        <motion.div variants={containerVariants} initial="hidden" animate="visible" className="mb-8 grid grid-cols-2 gap-4 md:grid-cols-4">
           {[
-            { label: "Total Files", value: files.length, icon: FileText },
-            { label: "Encrypted", value: files.filter((f) => f.encrypted).length, icon: Lock },
-            { label: "Sensitive", value: files.filter((f) => f.isSensitive).length, icon: AlertTriangle },
-            { label: "One-Time", value: files.filter((f) => f.isOneTimeDownload).length, icon: Clock },
+            { label: "Total Files", value: myFiles.length, icon: FileText },
+            { label: "Encrypted", value: myFiles.filter(f => f.encrypted).length, icon: Lock },
+            { label: "Sensitive", value: myFiles.filter(f => f.isSensitive).length, icon: AlertTriangle },
+            { label: "One-Time", value: myFiles.filter(f => f.isOneTimeDownload).length, icon: Clock },
           ].map((stat) => (
-            <motion.div
-              key={stat.label}
-              variants={itemVariants}
-              whileHover={{ y: -4, boxShadow: "0 0 20px hsl(var(--primary) / 0.15)" }}
-              className="rounded-lg border border-border bg-card p-4 transition-colors"
-            >
+            <motion.div key={stat.label} variants={itemVariants} whileHover={{ y: -4, boxShadow: "0 0 20px hsl(var(--primary) / 0.15)" }} className="rounded-lg border border-border bg-card p-4 transition-colors">
               <stat.icon className="mb-2 h-5 w-5 text-primary" />
               <p className="font-display text-2xl font-bold text-foreground">{stat.value}</p>
               <p className="text-xs text-muted-foreground">{stat.label}</p>
@@ -233,21 +241,10 @@ const Dashboard = () => {
         </motion.div>
 
         {/* Search */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.3 }}
-          className="mb-6 flex items-center gap-3"
-        >
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.3 }} className="mb-6 flex items-center gap-3">
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search encrypted files..."
-              className="w-full rounded-lg border border-input bg-background py-3 pl-10 pr-4 font-body text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
-            />
+            <input type="text" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search encrypted files..." className="w-full rounded-lg border border-input bg-background py-3 pl-10 pr-4 font-body text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary" />
           </div>
           <button className="rounded-lg border border-input p-3 text-muted-foreground hover:border-primary hover:text-primary transition-colors">
             <Filter className="h-4 w-4" />
@@ -263,69 +260,30 @@ const Dashboard = () => {
               const PermIcon = perm.icon;
 
               return (
-                <motion.div
-                  key={file.id}
-                  variants={itemVariants}
-                  layout
-                  exit={{ opacity: 0, x: -80, scale: 0.95, transition: { duration: 0.3 } }}
-                  whileHover={{ borderColor: "hsl(var(--primary) / 0.4)" }}
-                  className="group rounded-lg border border-border bg-card p-4"
-                >
+                <motion.div key={file.id} variants={itemVariants} layout exit={{ opacity: 0, x: -80, scale: 0.95, transition: { duration: 0.3 } }} whileHover={{ borderColor: "hsl(var(--primary) / 0.4)" }} className="group rounded-lg border border-border bg-card p-4">
                   <div className="flex items-center gap-4">
-                    <motion.div
-                      whileHover={{ rotate: [0, -8, 8, 0] }}
-                      transition={{ duration: 0.4 }}
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10"
-                    >
+                    <motion.div whileHover={{ rotate: [0, -8, 8, 0] }} transition={{ duration: 0.4 }} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10">
                       <Icon className="h-5 w-5 text-primary" />
                     </motion.div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <h3 className="truncate font-display text-sm font-medium text-foreground">{file.name}</h3>
-                        {file.isSensitive && (
-                          <motion.span
-                            initial={{ scale: 0 }}
-                            animate={{ scale: 1 }}
-                            className="shrink-0 rounded bg-destructive/10 px-2 py-0.5 font-display text-xs text-destructive"
-                          >
-                            SENSITIVE
-                          </motion.span>
-                        )}
-                        {file.isOneTimeDownload && (
-                          <motion.span
-                            initial={{ scale: 0 }}
-                            animate={{ scale: 1 }}
-                            className="shrink-0 rounded bg-cyber-warning/10 px-2 py-0.5 font-display text-xs text-cyber-warning"
-                          >
-                            ONE-TIME
-                          </motion.span>
-                        )}
+                        {file.isSensitive && <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }} className="shrink-0 rounded bg-destructive/10 px-2 py-0.5 font-display text-xs text-destructive">SENSITIVE</motion.span>}
+                        {file.isOneTimeDownload && <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }} className="shrink-0 rounded bg-cyber-warning/10 px-2 py-0.5 font-display text-xs text-cyber-warning">ONE-TIME</motion.span>}
                         <Lock className="h-3 w-3 shrink-0 text-primary" />
                       </div>
                       <div className="mt-1 flex items-center gap-3 text-xs text-muted-foreground">
                         <span>{file.size}</span>
                         <span>{file.uploadedAt}</span>
                         <span className="relative">
-                          <button
-                            onClick={() => setEditingPermission(editingPermission === file.id ? null : file.id)}
-                            className={`inline-flex items-center gap-1 ${perm.color} transition-colors`}
-                          >
+                          <button onClick={() => setEditingPermission(editingPermission === file.id ? null : file.id)} className={`inline-flex items-center gap-1 ${perm.color} transition-colors`}>
                             <PermIcon className="h-3 w-3" /> {perm.label}
                           </button>
                           <AnimatePresence>
                             {editingPermission === file.id && (
-                              <motion.div
-                                initial={{ opacity: 0, y: -5, scale: 0.95 }}
-                                animate={{ opacity: 1, y: 0, scale: 1 }}
-                                exit={{ opacity: 0, y: -5, scale: 0.95 }}
-                                className="absolute left-0 top-6 z-10 w-40 rounded-lg border border-border bg-card p-1 shadow-lg"
-                              >
-                                {(["full", "read", "preview"] as Permission[]).map((p) => (
-                                  <button
-                                    key={p}
-                                    onClick={() => handlePermissionChange(file.id, p)}
-                                    className={`w-full rounded px-3 py-1.5 text-left text-xs transition-colors hover:bg-secondary ${file.permission === p ? "text-primary" : "text-foreground"}`}
-                                  >
+                              <motion.div initial={{ opacity: 0, y: -5, scale: 0.95 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -5, scale: 0.95 }} className="absolute left-0 top-6 z-10 w-40 rounded-lg border border-border bg-card p-1 shadow-lg">
+                                {(["full", "read", "preview"] as Permission[]).map(p => (
+                                  <button key={p} onClick={() => handlePermissionChange(file.id, p)} className={`w-full rounded px-3 py-1.5 text-left text-xs transition-colors hover:bg-secondary ${file.permission === p ? "text-primary" : "text-foreground"}`}>
                                     {permissionConfig[p].label}
                                   </button>
                                 ))}
@@ -336,56 +294,23 @@ const Dashboard = () => {
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
-                      {user?.role === "owner" && (
-                        <>
-                          <motion.button
-                            whileHover={{ scale: 1.1 }}
-                            whileTap={{ scale: 0.9 }}
-                            onClick={() => file.accessLink ? setShowLinkModal(file.id) : handleGenerateLink(file.id)}
-                            className={`rounded-lg border p-2 transition-colors ${file.accessLink ? "border-primary/30 text-primary" : "border-input text-muted-foreground hover:border-primary hover:text-primary"}`}
-                            title={file.accessLink ? "View access link" : "Generate access link"}
-                          >
-                            {file.accessLink ? <CheckCircle2 className="h-4 w-4" /> : <LinkIcon className="h-4 w-4" />}
-                          </motion.button>
-                          <motion.button
-                            whileHover={{ scale: 1.1 }}
-                            whileTap={{ scale: 0.9 }}
-                            onClick={() => setDeleteConfirm(file.id)}
-                            className="rounded-lg border border-input p-2 text-muted-foreground transition-colors hover:border-destructive hover:text-destructive"
-                            title="Delete file"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </motion.button>
-                        </>
-                      )}
+                      <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={() => file.accessLink ? setShowLinkModal(file.id) : handleGenerateLink(file.id)} className={`rounded-lg border p-2 transition-colors ${file.accessLink ? "border-primary/30 text-primary" : "border-input text-muted-foreground hover:border-primary hover:text-primary"}`} title={file.accessLink ? "View access link" : "Generate access link"}>
+                        {file.accessLink ? <CheckCircle2 className="h-4 w-4" /> : <LinkIcon className="h-4 w-4" />}
+                      </motion.button>
+                      <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={() => setDeleteConfirm(file.id)} className="rounded-lg border border-input p-2 text-muted-foreground transition-colors hover:border-destructive hover:text-destructive" title="Delete file">
+                        <Trash2 className="h-4 w-4" />
+                      </motion.button>
                     </div>
                   </div>
 
                   {/* Delete confirmation */}
                   <AnimatePresence>
                     {deleteConfirm === file.id && (
-                      <motion.div
-                        initial={{ height: 0, opacity: 0 }}
-                        animate={{ height: "auto", opacity: 1 }}
-                        exit={{ height: 0, opacity: 0 }}
-                        className="mt-3 overflow-hidden rounded-lg border border-destructive/30 bg-destructive/5 p-3"
-                      >
-                        <p className="mb-2 text-sm text-foreground">
-                          Permanently remove <strong>{file.name}</strong>? This cannot be undone.
-                        </p>
+                      <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="mt-3 overflow-hidden rounded-lg border border-destructive/30 bg-destructive/5 p-3">
+                        <p className="mb-2 text-sm text-foreground">Permanently remove <strong>{file.name}</strong>? This cannot be undone.</p>
                         <div className="flex gap-2">
-                          <button
-                            onClick={() => handleDelete(file.id)}
-                            className="rounded bg-destructive px-3 py-1.5 font-display text-xs text-destructive-foreground"
-                          >
-                            Confirm Delete
-                          </button>
-                          <button
-                            onClick={() => setDeleteConfirm(null)}
-                            className="rounded border border-input px-3 py-1.5 font-display text-xs text-foreground"
-                          >
-                            Cancel
-                          </button>
+                          <button onClick={() => handleDelete(file.id)} className="rounded bg-destructive px-3 py-1.5 font-display text-xs text-destructive-foreground">Confirm Delete</button>
+                          <button onClick={() => setDeleteConfirm(null)} className="rounded border border-input px-3 py-1.5 font-display text-xs text-foreground">Cancel</button>
                         </div>
                       </motion.div>
                     )}
@@ -396,21 +321,12 @@ const Dashboard = () => {
           </AnimatePresence>
 
           {filteredFiles.length === 0 && (
-            <motion.div
-              initial={{ opacity: 0, scale: 0.9 }}
-              animate={{ opacity: 1, scale: 1 }}
-              className="py-16 text-center"
-            >
-              <motion.div
-                animate={{ y: [0, -8, 0] }}
-                transition={{ repeat: Infinity, duration: 3, ease: "easeInOut" }}
-              >
+            <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} className="py-16 text-center">
+              <motion.div animate={{ y: [0, -8, 0] }} transition={{ repeat: Infinity, duration: 3, ease: "easeInOut" }}>
                 <Shield className="mx-auto mb-4 h-16 w-16 text-muted-foreground/20" />
               </motion.div>
               <p className="font-display text-lg text-muted-foreground">No files uploaded yet</p>
-              <p className="mt-1 text-sm text-muted-foreground/60">
-                Upload your first file to get started with secure sharing
-              </p>
+              <p className="mt-1 text-sm text-muted-foreground/60">Upload your first file to get started with secure sharing</p>
             </motion.div>
           )}
         </motion.div>
@@ -419,47 +335,16 @@ const Dashboard = () => {
       {/* Upload Modal */}
       <AnimatePresence>
         {showUpload && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm"
-            onClick={() => !uploading && setShowUpload(false)}
-          >
-            <motion.div
-              initial={{ scale: 0.85, opacity: 0, y: 30 }}
-              animate={{ scale: 1, opacity: 1, y: 0 }}
-              exit={{ scale: 0.85, opacity: 0, y: 30 }}
-              transition={{ type: "spring", stiffness: 300, damping: 25 }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-2xl"
-            >
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm" onClick={() => !uploading && setShowUpload(false)}>
+            <motion.div initial={{ scale: 0.85, opacity: 0, y: 30 }} animate={{ scale: 1, opacity: 1, y: 0 }} exit={{ scale: 0.85, opacity: 0, y: 30 }} transition={{ type: "spring", stiffness: 300, damping: 25 }} onClick={e => e.stopPropagation()} className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
               <div className="mb-5 flex items-center justify-between">
                 <h2 className="font-display text-lg font-bold text-foreground">Upload Encrypted File</h2>
-                {!uploading && (
-                  <button onClick={() => setShowUpload(false)} className="text-muted-foreground hover:text-foreground transition-colors">
-                    <X className="h-5 w-5" />
-                  </button>
-                )}
+                {!uploading && <button onClick={() => setShowUpload(false)} className="text-muted-foreground hover:text-foreground transition-colors"><X className="h-5 w-5" /></button>}
               </div>
 
               {/* Drop zone */}
-              <motion.div
-                onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-                onDragLeave={() => setDragOver(false)}
-                onDrop={handleDrop}
-                onClick={() => inputRef.current?.click()}
-                animate={dragOver ? { scale: 1.02, borderColor: "hsl(var(--primary))" } : { scale: 1 }}
-                className={`mb-4 flex h-36 cursor-pointer items-center justify-center rounded-lg border-2 border-dashed transition-colors ${
-                  dragOver ? "border-primary bg-primary/5" : uploadFile ? "border-primary/40 bg-primary/5" : "border-input bg-background hover:border-primary/40"
-                }`}
-              >
-                <input
-                  ref={inputRef}
-                  type="file"
-                  className="hidden"
-                  onChange={(e) => e.target.files?.[0] && setUploadFile(e.target.files[0])}
-                />
+              <motion.div onDragOver={e => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)} onDrop={handleDrop} onClick={() => inputRef.current?.click()} animate={dragOver ? { scale: 1.02, borderColor: "hsl(var(--primary))" } : { scale: 1 }} className={`mb-4 flex h-36 cursor-pointer items-center justify-center rounded-lg border-2 border-dashed transition-colors ${dragOver ? "border-primary bg-primary/5" : uploadFile ? "border-primary/40 bg-primary/5" : "border-input bg-background hover:border-primary/40"}`}>
+                <input ref={inputRef} type="file" className="hidden" onChange={e => e.target.files?.[0] && setUploadFile(e.target.files[0])} />
                 {uploadFile ? (
                   <motion.div initial={{ scale: 0.8 }} animate={{ scale: 1 }} className="text-center">
                     <CheckCircle2 className="mx-auto mb-2 h-8 w-8 text-primary" />
@@ -477,6 +362,22 @@ const Dashboard = () => {
                 )}
               </motion.div>
 
+              {/* Password field */}
+              <div className="mb-4">
+                <label className="mb-1 block font-display text-xs text-muted-foreground">File Password (required)</label>
+                <div className="relative">
+                  <Key className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <input
+                    type="password"
+                    value={filePassword}
+                    onChange={e => setFilePassword(e.target.value)}
+                    placeholder="Set a password for this file"
+                    className="w-full rounded-lg border border-input bg-background py-3 pl-10 pr-4 font-display text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                  />
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground/60">Share this password with authorized recipients for sensitive files</p>
+              </div>
+
               {/* Encryption info */}
               <div className="mb-4 rounded-lg border border-primary/20 bg-primary/5 p-3">
                 <p className="flex items-center gap-2 font-display text-xs text-primary">
@@ -491,7 +392,7 @@ const Dashboard = () => {
                     <AlertTriangle className="h-4 w-4 text-destructive" />
                     <div>
                       <p className="text-sm font-medium text-foreground">Mark as Sensitive</p>
-                      <p className="text-xs text-muted-foreground">Extra protection & audit logging</p>
+                      <p className="text-xs text-muted-foreground">Requires password to download</p>
                     </div>
                   </div>
                   <Switch checked={isSensitive} onCheckedChange={setIsSensitive} />
@@ -511,12 +412,7 @@ const Dashboard = () => {
               {/* Upload progress */}
               <AnimatePresence>
                 {uploading && (
-                  <motion.div
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{ height: "auto", opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    className="mb-4 overflow-hidden"
-                  >
+                  <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="mb-4 overflow-hidden">
                     <div className="rounded-lg border border-primary/20 bg-primary/5 p-3">
                       <div className="mb-2 flex items-center justify-between">
                         <p className="font-display text-xs text-primary">{uploadPhase}</p>
@@ -529,22 +425,11 @@ const Dashboard = () => {
               </AnimatePresence>
 
               <div className="flex gap-2">
-                <motion.button
-                  whileHover={{ scale: 1.02 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={handleUpload}
-                  disabled={uploading || !uploadFile}
-                  className="cyber-glow flex-1 rounded-lg bg-primary px-4 py-3 font-display text-sm font-semibold text-primary-foreground disabled:opacity-50 disabled:cursor-not-allowed"
-                >
+                <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }} onClick={handleUpload} disabled={uploading || !uploadFile || !filePassword} className="cyber-glow flex-1 rounded-lg bg-primary px-4 py-3 font-display text-sm font-semibold text-primary-foreground disabled:opacity-50 disabled:cursor-not-allowed">
                   {uploading ? "Encrypting..." : "Encrypt & Upload"}
                 </motion.button>
                 {!uploading && (
-                  <button
-                    onClick={() => { setShowUpload(false); setUploadFile(null); }}
-                    className="rounded-lg border border-input px-4 py-3 font-display text-sm text-foreground hover:bg-secondary transition-colors"
-                  >
-                    Cancel
-                  </button>
+                  <button onClick={() => { setShowUpload(false); setUploadFile(null); setFilePassword(""); }} className="rounded-lg border border-input px-4 py-3 font-display text-sm text-foreground hover:bg-secondary transition-colors">Cancel</button>
                 )}
               </div>
             </motion.div>
@@ -555,33 +440,15 @@ const Dashboard = () => {
       {/* Access Link Modal */}
       <AnimatePresence>
         {showLinkModal && linkFile && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm"
-            onClick={() => setShowLinkModal(null)}
-          >
-            <motion.div
-              initial={{ scale: 0.85, opacity: 0, y: 30 }}
-              animate={{ scale: 1, opacity: 1, y: 0 }}
-              exit={{ scale: 0.85, opacity: 0, y: 30 }}
-              transition={{ type: "spring", stiffness: 300, damping: 25 }}
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-2xl"
-            >
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm" onClick={() => setShowLinkModal(null)}>
+            <motion.div initial={{ scale: 0.85, opacity: 0, y: 30 }} animate={{ scale: 1, opacity: 1, y: 0 }} exit={{ scale: 0.85, opacity: 0, y: 30 }} transition={{ type: "spring", stiffness: 300, damping: 25 }} onClick={e => e.stopPropagation()} className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-2xl">
               <div className="mb-5 flex items-center justify-between">
                 <h2 className="font-display text-lg font-bold text-foreground">Access Link</h2>
-                <button onClick={() => setShowLinkModal(null)} className="text-muted-foreground hover:text-foreground transition-colors">
-                  <X className="h-5 w-5" />
-                </button>
+                <button onClick={() => setShowLinkModal(null)} className="text-muted-foreground hover:text-foreground transition-colors"><X className="h-5 w-5" /></button>
               </div>
 
-              <p className="mb-4 text-sm text-muted-foreground">
-                Share the access link below. The restoration key is for your records only.
-              </p>
+              <p className="mb-4 text-sm text-muted-foreground">Share the access link below. The restoration key is for your records only.</p>
 
-              {/* File info */}
               <div className="mb-4 rounded-lg border border-border bg-secondary/30 p-3">
                 <p className="font-display text-sm font-medium text-foreground">{linkFile.name}</p>
                 <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
@@ -591,60 +458,37 @@ const Dashboard = () => {
                 </div>
               </div>
 
-              {/* Access link */}
               <div className="mb-3">
                 <label className="mb-1 block font-display text-xs text-muted-foreground">Access Link (share this)</label>
                 <div className="flex items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3">
                   <LinkIcon className="h-4 w-4 shrink-0 text-primary" />
                   <code className="flex-1 truncate font-display text-xs text-primary">{linkFile.accessLink}</code>
-                  <motion.button
-                    whileHover={{ scale: 1.1 }}
-                    whileTap={{ scale: 0.9 }}
-                    onClick={() => copyToClipboard(linkFile.accessLink!, "Access link")}
-                    className="shrink-0 text-primary"
-                  >
-                    <Copy className="h-4 w-4" />
-                  </motion.button>
+                  <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={() => copyToClipboard(linkFile.accessLink!, "Access link")} className="shrink-0 text-primary"><Copy className="h-4 w-4" /></motion.button>
                 </div>
               </div>
 
-              {/* Restoration key */}
               <div className="mb-4">
                 <label className="mb-1 block font-display text-xs text-muted-foreground">Restoration Key (keep secret)</label>
                 <div className="flex items-center gap-2 rounded-lg border border-cyber-warning/30 bg-cyber-warning/5 p-3">
                   <Shield className="h-4 w-4 shrink-0 text-cyber-warning" />
                   <code className="flex-1 truncate font-display text-xs text-cyber-warning">{linkFile.restorationKey}</code>
-                  <motion.button
-                    whileHover={{ scale: 1.1 }}
-                    whileTap={{ scale: 0.9 }}
-                    onClick={() => copyToClipboard(linkFile.restorationKey!, "Restoration key")}
-                    className="shrink-0 text-cyber-warning"
-                  >
-                    <Copy className="h-4 w-4" />
-                  </motion.button>
+                  <motion.button whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }} onClick={() => copyToClipboard(linkFile.restorationKey!, "Restoration key")} className="shrink-0 text-cyber-warning"><Copy className="h-4 w-4" /></motion.button>
                 </div>
               </div>
 
               {linkFile.isOneTimeDownload && (
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  className="mb-4 rounded-lg border border-cyber-warning/30 bg-cyber-warning/5 p-3"
-                >
-                  <p className="flex items-center gap-2 font-display text-xs text-cyber-warning">
-                    <Clock className="h-3 w-3" /> This link will expire after a single download
-                  </p>
+                <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="mb-4 rounded-lg border border-cyber-warning/30 bg-cyber-warning/5 p-3">
+                  <p className="flex items-center gap-2 font-display text-xs text-cyber-warning"><Clock className="h-3 w-3" /> This link will expire after a single download</p>
                 </motion.div>
               )}
 
-              <motion.button
-                whileHover={{ scale: 1.02 }}
-                whileTap={{ scale: 0.98 }}
-                onClick={() => setShowLinkModal(null)}
-                className="w-full rounded-lg bg-primary px-4 py-3 font-display text-sm font-semibold text-primary-foreground"
-              >
-                Done
-              </motion.button>
+              {linkFile.isSensitive && (
+                <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="mb-4 rounded-lg border border-destructive/30 bg-destructive/5 p-3">
+                  <p className="flex items-center gap-2 font-display text-xs text-destructive"><Key className="h-3 w-3" /> Recipients will need the file password to download</p>
+                </motion.div>
+              )}
+
+              <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }} onClick={() => setShowLinkModal(null)} className="w-full rounded-lg bg-primary px-4 py-3 font-display text-sm font-semibold text-primary-foreground">Done</motion.button>
             </motion.div>
           </motion.div>
         )}
